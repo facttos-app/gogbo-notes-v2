@@ -14,6 +14,10 @@ interface AuthContextType {
   refreshUserData: () => void;
   updateMyEmail: (newEmail: string) => Promise<{ success: boolean; error?: string }>;
   updateMyPassword: (oldPass: string, newPass: string) => Promise<{ success: boolean; error?: string }>;
+  updateMyCredentials: (
+    oldPass: string,
+    changes: { newEmail?: string; newPass?: string }
+  ) => Promise<{ success: boolean; error?: string }>;
   resetPassword: (emailOrId: string, newPass: string) => Promise<{ success: boolean; error?: string }>;
   updateMyProfile: (data: {
     nom: string;
@@ -35,6 +39,9 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const CURRENT_USER_KEY = 'gogbo_v2_current_user_id';
+
+// Fonction sécurisée Supabase (Edge Function) qui change l'identifiant et/ou le mot de passe de l'utilisateur connecté.
+const FONCTION_COORDONNEES = 'smart-endpoint';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
@@ -329,6 +336,65 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
+  // Changement de l'identifiant (e-mail de connexion) et/ou du mot de passe par l'utilisateur connecté.
+  // Le changement est appliqué par la fonction sécurisée du serveur : immédiat, sans e-mail de confirmation.
+  const updateMyCredentials = async (
+    oldPass: string,
+    changes: { newEmail?: string; newPass?: string }
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!currentUser) return { success: false, error: 'Aucun utilisateur connecté' };
+    const supabase = getSupabaseClient();
+    if (!checkIsSupabaseConfigured() || !supabase) {
+      return { success: false, error: 'Configuration Supabase manquante.' };
+    }
+    const newEmail = (changes.newEmail ?? '').trim().toLowerCase();
+    const newPass = (changes.newPass ?? '').trim();
+    if (!oldPass.trim()) return { success: false, error: 'Saisissez votre mot de passe actuel.' };
+    if (!newEmail && !newPass) return { success: false, error: 'Aucun changement demandé.' };
+    if (newEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+      return { success: false, error: 'Identifiant invalide : saisissez une adresse de type nom@domaine.' };
+    }
+    if (newPass && newPass.length < 8) {
+      return { success: false, error: 'Le nouveau mot de passe doit contenir au moins 8 caractères.' };
+    }
+
+    const { data, error } = await supabase.functions.invoke(FONCTION_COORDONNEES, {
+      body: {
+        ancien_mot_de_passe: oldPass.trim(),
+        nouvel_identifiant: newEmail || undefined,
+        nouveau_mot_de_passe: newPass || undefined,
+      },
+    });
+    if (error) {
+      let message = 'Le changement a échoué. Vérifiez votre connexion internet puis réessayez.';
+      try {
+        const contexte = (error as { context?: Response }).context;
+        if (contexte && typeof contexte.json === 'function') {
+          const corps = (await contexte.json()) as { error?: string } | null;
+          if (corps && corps.error) message = String(corps.error);
+        }
+      } catch {
+        // on garde le message par défaut
+      }
+      return { success: false, error: message };
+    }
+    const reponse = data as { success?: boolean; error?: string } | null;
+    if (!reponse || reponse.success !== true) {
+      return { success: false, error: (reponse && reponse.error) || 'Le changement a échoué.' };
+    }
+
+    storage.addAuditLog({
+      user_id: currentUser.id,
+      user_nom: `${currentUser.nom} ${currentUser.prenom}`,
+      user_role: currentUser.role,
+      action: 'MODIFICATION_COORDONNEES',
+      table_cible: 'auth.users',
+      details: 'Identifiant et/ou mot de passe de connexion modifié(s) par l’utilisateur.',
+    });
+    await storage.attendreSynchronisation();
+    return { success: true };
+  };
+
   const updateMyProfile = async (data: {
     nom: string;
     prenom: string;
@@ -398,6 +464,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         refreshUserData,
         updateMyEmail,
         updateMyPassword,
+        updateMyCredentials,
         resetPassword,
         updateMyProfile,
         isCenseur,
