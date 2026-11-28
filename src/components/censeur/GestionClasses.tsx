@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storage } from '../../lib/storage';
-import { Classe } from '../../types';
+import { Classe, Eleve } from '../../types';
 import { School, Users, BookOpen, Clock, Plus, Trash2, CheckCircle2, AlertCircle, X, Sparkles } from 'lucide-react';
 
 export const GestionClasses: React.FC = () => {
@@ -19,6 +19,16 @@ export const GestionClasses: React.FC = () => {
   const [customSalle, setCustomSalle] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  // Apprenants d'une classe : retrait d'un apprenant inscrit par erreur (Censeur / Concepteur)
+  const [classeGeree, setClasseGeree] = useState<Classe | null>(null);
+  const [recherche, setRecherche] = useState<string>('');
+  const [eleveASupprimer, setEleveASupprimer] = useState<Eleve | null>(null);
+  const [matriculeSaisi, setMatriculeSaisi] = useState<string>('');
+  const [suppressionEnCours, setSuppressionEnCours] = useState<boolean>(false);
+  const [erreurSuppression, setErreurSuppression] = useState<string | null>(null);
+  const [messageModal, setMessageModal] = useState<string | null>(null);
+  const [, setRafraichir] = useState<number>(0);
 
   const canManage = isCenseur || isConcepteur || currentUser?.role === 'DIRECTEUR_GENERAL';
 
@@ -100,6 +110,71 @@ export const GestionClasses: React.FC = () => {
       } catch (err: unknown) {
         alert(err instanceof Error ? err.message : 'Erreur lors de la suppression');
       }
+    }
+  };
+
+  const peutSupprimerEleves = !!currentUser && storage.canRegisterPeople(currentUser);
+
+  const tousApprenants: Eleve[] = classeGeree
+    ? storage.getEleves().filter((e) => e.classe_id === classeGeree.id && e.statut === 'ACTIF')
+    : [];
+  const apprenantsClasse: Eleve[] = tousApprenants
+    .filter((e) => {
+      const q = recherche.trim().toLowerCase();
+      return !q || `${e.nom} ${e.prenom} ${e.matricule}`.toLowerCase().includes(q);
+    })
+    .sort((a, b) => `${a.nom} ${a.prenom}`.localeCompare(`${b.nom} ${b.prenom}`, 'fr'));
+
+  const matriculeCorrect =
+    !!eleveASupprimer && matriculeSaisi.trim().toUpperCase() === eleveASupprimer.matricule.trim().toUpperCase();
+
+  const ouvrirApprenants = (cls: Classe) => {
+    setClasseGeree(cls);
+    setRecherche('');
+    setEleveASupprimer(null);
+    setMatriculeSaisi('');
+    setErreurSuppression(null);
+    setMessageModal(null);
+  };
+
+  const fermerApprenants = () => {
+    if (suppressionEnCours) return;
+    setClasseGeree(null);
+    setEleveASupprimer(null);
+    setMatriculeSaisi('');
+    setErreurSuppression(null);
+    setMessageModal(null);
+  };
+
+  const demanderSuppression = (eleve: Eleve) => {
+    setEleveASupprimer(eleve);
+    setMatriculeSaisi('');
+    setErreurSuppression(null);
+    setMessageModal(null);
+  };
+
+  const annulerSuppression = () => {
+    if (suppressionEnCours) return;
+    setEleveASupprimer(null);
+    setMatriculeSaisi('');
+    setErreurSuppression(null);
+  };
+
+  const confirmerSuppression = async () => {
+    if (!currentUser || !eleveASupprimer || !matriculeCorrect || suppressionEnCours) return;
+    const eleve = eleveASupprimer;
+    setSuppressionEnCours(true);
+    setErreurSuppression(null);
+    try {
+      await storage.supprimerEleveInscritParErreur(eleve.id, currentUser);
+      setMessageModal(`✓ ${eleve.nom} ${eleve.prenom} a été supprimé de la classe.`);
+      setEleveASupprimer(null);
+      setMatriculeSaisi('');
+      setRafraichir((n) => n + 1);
+    } catch (err: unknown) {
+      setErreurSuppression(err instanceof Error ? err.message : 'Suppression impossible.');
+    } finally {
+      setSuppressionEnCours(false);
     }
   };
 
@@ -246,6 +321,17 @@ export const GestionClasses: React.FC = () => {
                   <span>{totalHours} h / sem</span>
                 </span>
               </div>
+
+              {peutSupprimerEleves && (
+                <button
+                  type="button"
+                  onClick={() => ouvrirApprenants(cls)}
+                  className="mt-3 w-full inline-flex items-center justify-center space-x-1.5 px-3 py-2 rounded-lg border border-slate-300 text-xs font-bold text-slate-700 hover:border-emerald-400 hover:text-emerald-800 transition"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Voir / retirer des apprenants</span>
+                </button>
+              )}
             </div>
           );
         })}
@@ -398,6 +484,128 @@ export const GestionClasses: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Apprenants de la classe : retrait d'un apprenant inscrit par erreur (Censeur / Concepteur) */}
+      {classeGeree && peutSupprimerEleves && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between p-4 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Apprenants — {classeGeree.nom}</h3>
+                <p className="text-xs text-slate-500">{tousApprenants.length} apprenant(s) actif(s)</p>
+              </div>
+              <button
+                type="button"
+                onClick={fermerApprenants}
+                className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto">
+              {messageModal && (
+                <div className="p-3 bg-emerald-50 text-emerald-900 border border-emerald-300 rounded-lg text-xs flex items-center space-x-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span className="font-semibold">{messageModal}</span>
+                </div>
+              )}
+
+              {eleveASupprimer ? (
+                <div className="space-y-3 p-3 border border-red-300 bg-red-50 rounded-xl">
+                  <div className="flex items-start space-x-2">
+                    <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+                    <div className="text-xs text-red-900 leading-relaxed">
+                      <p className="font-bold text-sm">Supprimer définitivement cet apprenant ?</p>
+                      <p className="mt-1 font-semibold">
+                        {eleveASupprimer.nom} {eleveASupprimer.prenom} — {eleveASupprimer.matricule}
+                      </p>
+                      <p className="mt-1">
+                        Il sera effacé de la plateforme avec son inscription et ses coordonnées. Cette action est
+                        irréversible. Elle est refusée s’il a déjà des notes, des présences, des sanctions ou des
+                        paiements.
+                      </p>
+                    </div>
+                  </div>
+
+                  <label className="block text-xs font-bold text-slate-700">
+                    Pour confirmer, tapez son matricule : <span className="font-mono">{eleveASupprimer.matricule}</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={matriculeSaisi}
+                    onChange={(e) => setMatriculeSaisi(e.target.value)}
+                    autoCapitalize="characters"
+                    autoComplete="off"
+                    className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white font-mono focus:outline-none focus:ring-2 focus:ring-red-400"
+                  />
+
+                  {erreurSuppression && (
+                    <div className="p-3 bg-white text-red-800 border border-red-300 rounded-lg text-xs">
+                      {erreurSuppression}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end space-x-2">
+                    <button
+                      type="button"
+                      disabled={suppressionEnCours}
+                      onClick={annulerSuppression}
+                      className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-white transition-colors"
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!matriculeCorrect || suppressionEnCours}
+                      onClick={confirmerSuppression}
+                      className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors"
+                    >
+                      {suppressionEnCours ? 'Suppression…' : 'Supprimer définitivement'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Retirez ici un apprenant inscrit par erreur dans cette classe. La suppression est définitive et
+                    n’est possible que s’il n’a encore aucune note, présence, sanction ou paiement.
+                  </p>
+                  <input
+                    type="search"
+                    value={recherche}
+                    onChange={(e) => setRecherche(e.target.value)}
+                    placeholder="Rechercher par nom ou matricule…"
+                    className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <ul className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                    {apprenantsClasse.length === 0 && (
+                      <li className="p-3 text-xs text-slate-500">Aucun apprenant trouvé.</li>
+                    )}
+                    {apprenantsClasse.map((e) => (
+                      <li key={e.id} className="flex items-center justify-between gap-2 p-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 truncate">
+                            {e.nom} {e.prenom}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono">{e.matricule}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => demanderSuppression(e)}
+                          className="shrink-0 inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg border border-red-300 text-red-700 text-xs font-bold hover:bg-red-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Supprimer</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}
