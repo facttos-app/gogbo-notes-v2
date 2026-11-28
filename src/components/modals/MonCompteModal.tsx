@@ -28,7 +28,7 @@ interface MonCompteModalProps {
 }
 
 export const MonCompteModal: React.FC<MonCompteModalProps> = ({ isOpen, onClose }) => {
-  const { currentUser, updateMyProfile, updateMyPassword } = useAuth();
+  const { currentUser, updateMyProfile, updateMyPassword, updateMyCredentials, logout } = useAuth();
   const { selectedAnnee } = useAnnee();
 
   // Onglet actif : 'INFORMATIONS' (par défaut) ou 'MOT_DE_PASSE'
@@ -54,6 +54,10 @@ export const MonCompteModal: React.FC<MonCompteModalProps> = ({ isOpen, onClose 
   const [savingPass, setSavingPass] = useState(false);
   const [passSuccess, setPassSuccess] = useState<string | null>(null);
   const [passError, setPassError] = useState<string | null>(null);
+
+  // Changement d'identifiant (e-mail de connexion) : confirmation par le mot de passe actuel
+  const [mdpPourIdentifiant, setMdpPourIdentifiant] = useState('');
+  const [nouveauMdpIdentifiant, setNouveauMdpIdentifiant] = useState('');
 
   // Liste des matières officielles pour suggestions
   const officialMatieres = storage.getMatieres();
@@ -106,10 +110,15 @@ export const MonCompteModal: React.FC<MonCompteModalProps> = ({ isOpen, onClose 
       setAncienMotDePasse('');
       setNouveauMotDePasse('');
       setConfirmMotDePasse('');
+      setMdpPourIdentifiant('');
+      setNouveauMdpIdentifiant('');
     }
   }, [isOpen, currentUser, assignedSubjects]);
 
   if (!isOpen || !currentUser) return null;
+
+  // L'identifiant de connexion (e-mail) a-t-il été modifié dans le formulaire ?
+  const emailChange = email.trim().toLowerCase() !== (currentUser.email || '').trim().toLowerCase();
 
   // Enregistrement des informations personnelles
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -127,16 +136,50 @@ export const MonCompteModal: React.FC<MonCompteModalProps> = ({ isOpen, onClose 
       return;
     }
 
+    const nouvelEmail = email.trim().toLowerCase();
+    const mdpActuel = mdpPourIdentifiant.trim();
+    const nouveauMdp = nouveauMdpIdentifiant.trim();
+    if (emailChange && !mdpActuel) {
+      setProfileError('Pour modifier votre identifiant, saisissez votre mot de passe actuel.');
+      return;
+    }
+    if (emailChange && nouveauMdp && nouveauMdp.length < 8) {
+      setProfileError('Le nouveau mot de passe doit comporter au moins 8 caractères.');
+      return;
+    }
+
     setSavingProfile(true);
     try {
+      // 1. Informations personnelles (l'identifiant de connexion n'est jamais enregistré par cette étape)
       const res = await updateMyProfile({
         nom: nom.trim(),
         prenom: prenom.trim(),
-        email: email.trim().toLowerCase(),
+        email: currentUser.email || nouvelEmail,
         telephone: telephone.trim(),
         adresse: adresse.trim(),
         matiere: matiere.trim(),
       });
+
+      // 2. Identifiant de connexion (et mot de passe si saisi) : appliqués immédiatement par la base centrale
+      if (res.success && emailChange) {
+        const cred = await updateMyCredentials(mdpActuel, { newEmail: nouvelEmail, newPass: nouveauMdp });
+        if (!cred.success) {
+          setProfileError(
+            `Vos informations ont été enregistrées, mais l’identifiant de connexion n’a pas été modifié : ${cred.error || 'erreur inconnue'}`
+          );
+          return;
+        }
+        setProfileSuccess(
+          nouveauMdp
+            ? '✓ Votre identifiant et votre mot de passe ont été modifiés. Vous allez être déconnecté : reconnectez-vous avec vos nouvelles coordonnées.'
+            : '✓ Votre identifiant a été modifié. Vous allez être déconnecté : reconnectez-vous avec votre nouvel identifiant et votre mot de passe actuel.'
+        );
+        setTimeout(() => {
+          logout();
+          onClose();
+        }, 3000);
+        return;
+      }
 
       if (res.success) {
         setProfileSuccess('✓ Vos informations personnelles ont été enregistrées avec succès. Elles sont persistées dans la base de données et seront conservées lors de vos prochaines connexions.');
@@ -161,8 +204,8 @@ export const MonCompteModal: React.FC<MonCompteModalProps> = ({ isOpen, onClose 
       return;
     }
 
-    if (!nouveauMotDePasse || nouveauMotDePasse.length < 6) {
-      setPassError('Le nouveau mot de passe doit comporter au moins 6 caractères.');
+    if (!nouveauMotDePasse || nouveauMotDePasse.length < 8) {
+      setPassError('Le nouveau mot de passe doit comporter au moins 8 caractères.');
       return;
     }
 
@@ -360,6 +403,32 @@ export const MonCompteModal: React.FC<MonCompteModalProps> = ({ isOpen, onClose 
                 </span>
               </div>
 
+              {emailChange && (
+                <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-3">
+                  <p className="text-xs text-amber-900 font-medium leading-relaxed">
+                    Vous modifiez votre identifiant de connexion. Pour confirmer, saisissez votre mot de passe actuel.
+                    Le changement est immédiat : vous serez déconnecté et devrez vous reconnecter avec le nouvel
+                    identifiant.
+                  </p>
+                  <PasswordField
+                    id="mon-compte-identifiant-pass"
+                    label="Mot de passe actuel"
+                    value={mdpPourIdentifiant}
+                    onChange={(e) => setMdpPourIdentifiant(e.target.value)}
+                    placeholder="Saisissez votre mot de passe actuel"
+                    required
+                  />
+                  <PasswordField
+                    id="mon-compte-identifiant-newpass"
+                    label="Nouveau mot de passe (facultatif)"
+                    value={nouveauMdpIdentifiant}
+                    onChange={(e) => setNouveauMdpIdentifiant(e.target.value)}
+                    placeholder="Laissez vide pour garder votre mot de passe actuel"
+                    helpText="Si vous le renseignez : au moins 8 caractères."
+                  />
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 {/* 4. CONTACT TÉLÉPHONE */}
                 <div>
@@ -515,9 +584,9 @@ export const MonCompteModal: React.FC<MonCompteModalProps> = ({ isOpen, onClose 
                 label="Nouveau mot de passe"
                 value={nouveauMotDePasse}
                 onChange={(e) => setNouveauMotDePasse(e.target.value)}
-                placeholder="Minimum 6 caractères"
+                placeholder="Minimum 8 caractères"
                 required
-                helpText="Doit comporter au moins 6 caractères."
+                helpText="Doit comporter au moins 8 caractères."
               />
 
               {/* Confirmation nouveau mot de passe avec 👁 */}
