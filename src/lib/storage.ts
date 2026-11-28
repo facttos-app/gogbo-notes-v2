@@ -1878,6 +1878,57 @@ class StorageEngine {
     return newEleve;
   }
 
+  /**
+   * Supprime définitivement un apprenant inscrit par erreur dans une classe (Censeur ou Concepteur).
+   * La base (fonction supprimer_eleve_inscrit_par_erreur) refuse si l'élève a déjà des notes, présences,
+   * sanctions, paiements, etc. Le cache local n'est modifié qu'après acceptation par la base.
+   */
+  public async supprimerEleveInscritParErreur(eleveId: string, operator: UserProfile): Promise<void> {
+    if (!this.canRegisterPeople(operator)) {
+      throw new Error("Action non autorisée : seul le Censeur ou le Concepteur peut supprimer un apprenant inscrit par erreur.");
+    }
+    const eleve = this.getEleveById(eleveId);
+    if (!eleve) throw new Error('Élève introuvable.');
+    if (!checkIsSupabaseConfigured()) {
+      throw new Error("Suppression impossible : la base centrale n'est pas connectée.");
+    }
+    const client = getSupabaseClient();
+    if (!client) throw new Error('Suppression impossible : la base centrale est indisponible.');
+
+    // Laisser finir les enregistrements en cours (par exemple un élève tout juste inscrit).
+    await this.attendreSynchronisation();
+
+    const { error } = await client.rpc('supprimer_eleve_inscrit_par_erreur', { p_eleve_id: eleveId });
+    if (error) throw new Error(error.message);
+
+    // La base a accepté : retirer l'élève et ses liens du cache local, sans réécriture vers la base.
+    const nomClasse = this.getClasseById(eleve.classe_id)?.nom || eleve.classe_id;
+    const retirer = (cle: string, parEleveId: boolean) => {
+      const liste = this.getItem<Array<Record<string, unknown>>>(cle, []);
+      const reste = liste.filter((r) => (parEleveId ? r.eleve_id : r.id) !== eleveId);
+      this.rawSet(cle, JSON.stringify(reste));
+    };
+    retirer(STORAGE_KEYS.ELEVES, false);
+    retirer(STORAGE_KEYS.INSCRIPTIONS, true);
+    retirer(STORAGE_KEYS.PARENT_ELEVES, true);
+    retirer(STORAGE_KEYS.NOTIFICATIONS_PARENTS, true);
+
+    this.addAuditLog({
+      user_id: operator.id,
+      user_nom: `${operator.nom} ${operator.prenom}`,
+      user_role: operator.role,
+      action: 'SUPPRESSION_ELEVE_INSCRIT_PAR_ERREUR',
+      table_cible: 'eleves',
+      record_id: eleveId,
+      details: `Apprenant inscrit par erreur supprimé de la classe ${nomClasse}.`,
+    });
+    try {
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('gogbo-data-synced'));
+    } catch {
+      // ignoré
+    }
+  }
+
   public updateEleve(id: string, updates: Partial<Eleve>, operator: UserProfile): Eleve {
     const eleves = this.getEleves();
     const idx = eleves.findIndex((e) => e.id === id);
