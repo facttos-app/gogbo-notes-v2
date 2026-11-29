@@ -30,6 +30,11 @@ export const GestionClasses: React.FC = () => {
   const [messageModal, setMessageModal] = useState<string | null>(null);
   const [, setRafraichir] = useState<number>(0);
 
+  // Suppression d'une classe créée par erreur ou vide (Censeur / Concepteur)
+  const [classeASupprimer, setClasseASupprimer] = useState<Classe | null>(null);
+  const [suppressionClasseEnCours, setSuppressionClasseEnCours] = useState<boolean>(false);
+  const [erreurClasse, setErreurClasse] = useState<string | null>(null);
+
   const canManage = isCenseur || isConcepteur || currentUser?.role === 'DIRECTEUR_GENERAL';
 
   const premierCycleNiveaux = ['6ème', '5ème', '4ème', '3ème', '6e', '5e', '4e', '3e'];
@@ -94,22 +99,28 @@ export const GestionClasses: React.FC = () => {
     }
   };
 
+  // La suppression passe par la fonction sécurisée de la base ; l'ancienne icône ouvre la même fenêtre.
   const handleDeleteClasse = (cls: Classe) => {
-    if (!currentUser || !canManage) return;
-    const classEleves = eleves.filter((e) => e.classe_id === cls.id);
-    if (classEleves.length > 0) {
-      alert(`Impossible de supprimer la classe "${cls.nom}" : ${classEleves.length} apprenant(s) y sont rattaché(s).`);
-      return;
-    }
-    if (confirm(`Êtes-vous sûr de vouloir supprimer définitivement la classe "${cls.nom}" ?`)) {
-      try {
-        storage.deleteClasse(cls.id, currentUser);
-        setClasses(storage.getClasses());
-        setSuccessMsg(`✓ Classe "${cls.nom}" supprimée.`);
-        setTimeout(() => setSuccessMsg(null), 3000);
-      } catch (err: unknown) {
-        alert(err instanceof Error ? err.message : 'Erreur lors de la suppression');
-      }
+    if (!currentUser || !storage.canRegisterPeople(currentUser)) return;
+    setClasseASupprimer(cls);
+    setErreurClasse(null);
+  };
+
+  const confirmerSuppressionClasse = async () => {
+    if (!currentUser || !classeASupprimer || suppressionClasseEnCours) return;
+    const cls = classeASupprimer;
+    setSuppressionClasseEnCours(true);
+    setErreurClasse(null);
+    try {
+      await storage.supprimerClasseVide(cls.id, currentUser);
+      setClasses(storage.getClasses());
+      setClasseASupprimer(null);
+      setSuccessMsg(`✓ Classe « ${cls.nom} » supprimée.`);
+      setTimeout(() => setSuccessMsg(null), 4000);
+    } catch (err: unknown) {
+      setErreurClasse(err instanceof Error ? err.message : 'Suppression impossible.');
+    } finally {
+      setSuppressionClasseEnCours(false);
     }
   };
 
@@ -330,6 +341,17 @@ export const GestionClasses: React.FC = () => {
                 >
                   <Users className="w-3.5 h-3.5" />
                   <span>Voir / retirer des apprenants</span>
+                </button>
+              )}
+
+              {peutSupprimerEleves && classEleves.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteClasse(cls)}
+                  className="mt-2 w-full inline-flex items-center justify-center space-x-1.5 px-3 py-2 rounded-lg border border-red-300 text-xs font-bold text-red-700 hover:bg-red-50 transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Supprimer cette classe vide</span>
                 </button>
               )}
             </div>
@@ -605,6 +627,47 @@ export const GestionClasses: React.FC = () => {
                   </ul>
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Suppression d'une classe créée par erreur ou vide (Censeur / Concepteur) */}
+      {classeASupprimer && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-5 space-y-3">
+            <div className="flex items-start space-x-2">
+              <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+              <div className="text-xs text-slate-700 leading-relaxed">
+                <p className="font-bold text-sm text-slate-900">Supprimer la classe « {classeASupprimer.nom} » ?</p>
+                <p className="mt-1">
+                  La classe sera supprimée définitivement, avec ses réglages d’installation (affectations d’enseignants,
+                  coefficients, désignation du professeur principal, emploi du temps). Elle est refusée si elle compte
+                  encore des apprenants, des notes ou d’autres données.
+                </p>
+              </div>
+            </div>
+
+            {erreurClasse && (
+              <div className="p-3 bg-red-50 text-red-800 border border-red-300 rounded-lg text-xs">{erreurClasse}</div>
+            )}
+
+            <div className="flex items-center justify-end space-x-2">
+              <button
+                type="button"
+                disabled={suppressionClasseEnCours}
+                onClick={() => setClasseASupprimer(null)}
+                className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={suppressionClasseEnCours}
+                onClick={confirmerSuppressionClasse}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors"
+              >
+                {suppressionClasseEnCours ? 'Suppression…' : 'Supprimer définitivement'}
+              </button>
             </div>
           </div>
         </div>
