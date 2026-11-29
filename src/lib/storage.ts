@@ -1410,6 +1410,66 @@ class StorageEngine {
     return true;
   }
 
+  /**
+   * Supprime une classe créée par erreur ou vide (Censeur ou Concepteur).
+   * La base (fonction supprimer_classe_vide) refuse si la classe a encore des apprenants, des notes ou d'autres
+   * données ; elle supprime avec la classe ses réglages d'installation (affectations, coefficients, PP, emploi du temps).
+   * Le cache local n'est modifié qu'après acceptation par la base.
+   */
+  public async supprimerClasseVide(classeId: string, operator: UserProfile): Promise<void> {
+    if (!this.canRegisterPeople(operator)) {
+      throw new Error('Action non autorisée : seul le Censeur ou le Concepteur peut supprimer une classe.');
+    }
+    const classe = this.getClasseById(classeId);
+    if (!classe) throw new Error('Classe introuvable.');
+    const nbEleves = this.getEleves().filter((e) => e.classe_id === classeId).length;
+    if (nbEleves > 0) {
+      throw new Error(
+        `Suppression impossible : la classe « ${classe.nom} » compte encore ${nbEleves} apprenant(s). Retirez-les d'abord.`
+      );
+    }
+    if (!checkIsSupabaseConfigured()) {
+      this.deleteClasse(classeId, operator); // mode local historique (sans base centrale)
+      return;
+    }
+    const client = getSupabaseClient();
+    if (!client) throw new Error('Suppression impossible : la base centrale est indisponible.');
+
+    // Laisser finir les enregistrements en cours (par exemple une affectation tout juste créée).
+    await this.attendreSynchronisation();
+
+    const { error } = await client.rpc('supprimer_classe_vide', { p_classe_id: classeId });
+    if (error) throw new Error(error.message);
+
+    // La base a accepté : retirer la classe et ses réglages du cache local, sans réécriture vers la base.
+    this.rawSet(STORAGE_KEYS.CLASSES, JSON.stringify(this.getClasses().filter((c) => c.id !== classeId)));
+    const retirer = (cle: string) => {
+      const liste = this.getItem<Array<Record<string, unknown>>>(cle, []);
+      const reste = liste.filter((r) => r.classe_id !== classeId);
+      if (reste.length !== liste.length) this.rawSet(cle, JSON.stringify(reste));
+    };
+    retirer(STORAGE_KEYS.AFFECTATIONS);
+    retirer(STORAGE_KEYS.PROFESSEURS_PRINCIPAUX);
+    retirer(STORAGE_KEYS.COEFFICIENTS_CLASSES);
+    retirer(STORAGE_KEYS.SEANCES_COURS);
+
+    this.addAuditLog({
+      user_id: operator.id,
+      user_nom: `${operator.nom} ${operator.prenom}`,
+      user_role: operator.role,
+      action: 'SUPPRESSION_CLASSE',
+      table_cible: 'classes',
+      record_id: classeId,
+      details: `Suppression de la classe ${classe.nom}`,
+    });
+    await this.attendreSynchronisation();
+    try {
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('gogbo-data-synced'));
+    } catch {
+      // ignoré
+    }
+  }
+
   // --- MATIERES ---
   public getMatieres(): Matiere[] {
     return this.getItem<Matiere[]>(STORAGE_KEYS.MATIERES, OFFICIAL_MATIERES);
