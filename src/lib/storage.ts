@@ -997,6 +997,81 @@ class StorageEngine {
     return newProfile;
   }
 
+  /**
+   * Création d'un compte du personnel par le Censeur ou le Concepteur.
+   * En production, la création est faite par la fonction sécurisée du serveur (smart-endpoint, action « creer_compte ») :
+   * compte de connexion + fiche de profil, immédiatement actifs. Sans mot de passe fourni, un mot de passe
+   * provisoire aléatoire est généré et renvoyé une seule fois.
+   */
+  public async createProfileSecure(
+    data: Omit<UserProfile, 'id' | 'created_at' | 'updated_at'> & { initial_password?: string },
+    operator: UserProfile
+  ): Promise<{ profile: UserProfile; initial_password?: string }> {
+    if (!this.canRegisterPeople(operator)) {
+      throw new Error('Action non autorisée : seul le Censeur ou le Concepteur a le droit de créer un compte personnel.');
+    }
+    if (!checkIsSupabaseConfigured()) {
+      // Mode local historique (sans base centrale)
+      const profile = this.createProfile(data, operator);
+      return { profile };
+    }
+    const client = getSupabaseClient();
+    if (!client) throw new Error('Création impossible : la base centrale est indisponible.');
+
+    const { data: rep, error } = await client.functions.invoke('smart-endpoint', {
+      body: {
+        action: 'creer_compte',
+        email: data.email,
+        nom: data.nom,
+        prenom: data.prenom,
+        role: data.role,
+        telephone: data.telephone || undefined,
+        adresse: data.adresse || undefined,
+        matiere: data.matiere || undefined,
+        statut: data.statut,
+        is_enseignant: data.is_enseignant,
+        mot_de_passe_initial: data.initial_password || undefined,
+      },
+    });
+    if (error) {
+      let message = 'Création impossible. Vérifiez votre connexion internet puis réessayez.';
+      try {
+        const contexte = (error as { context?: Response }).context;
+        if (contexte && typeof contexte.json === 'function') {
+          const corps = (await contexte.json()) as { error?: string } | null;
+          if (corps && corps.error) message = String(corps.error);
+        }
+      } catch {
+        // on garde le message par défaut
+      }
+      throw new Error(message);
+    }
+    const reponse = rep as { success?: boolean; id?: string; error?: string; mot_de_passe_initial?: string } | null;
+    if (!reponse || reponse.success !== true || !reponse.id) {
+      throw new Error((reponse && reponse.error) || 'Création impossible.');
+    }
+
+    // La table des profils est en lecture seule côté navigateur : on met à jour le cache local sans réécriture.
+    const now = new Date().toISOString();
+    const { initial_password: _ignore, ...profileData } = data;
+    const profile: UserProfile = { ...profileData, id: reponse.id, created_at: now, updated_at: now };
+    const profiles = this.getProfiles().filter((p) => p.id !== profile.id);
+    profiles.push(profile);
+    this.rawSet(STORAGE_KEYS.PROFILES, JSON.stringify(profiles));
+
+    this.addAuditLog({
+      user_id: operator.id,
+      user_nom: `${operator.nom} ${operator.prenom}`,
+      user_role: operator.role,
+      action: 'CREATION_PERSONNEL',
+      table_cible: 'profiles',
+      record_id: profile.id,
+      details: `Création du compte ${data.role}: ${data.nom} ${data.prenom} (${data.email})`,
+    });
+    await this.attendreSynchronisation();
+    return { profile, initial_password: reponse.mot_de_passe_initial };
+  }
+
   public updateProfile(
     id: string,
     updates: Partial<UserProfile> & { initial_password?: string },
