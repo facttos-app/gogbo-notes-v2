@@ -52,6 +52,9 @@ export const GestionEnseignants: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  // Coordonnées provisoires affichées une seule fois après la création d'un compte
+  const [provisoire, setProvisoire] = useState<{ nom: string; email: string; motDePasse: string } | null>(null);
+  const [copie, setCopie] = useState(false);
 
   const refreshList = () => {
     setProfiles(storage.getProfiles());
@@ -68,7 +71,7 @@ export const GestionEnseignants: React.FC = () => {
     setRole('ENSEIGNANT');
     setStatut('ACTIF');
     setIsEnseignant(true);
-    setPassword('Gogbo2026!');
+    setPassword('');
     setErrorMessage(null);
     setIsModalOpen(true);
   };
@@ -123,7 +126,7 @@ export const GestionEnseignants: React.FC = () => {
         );
         setSuccessMessage(`✓ Modifications enregistrées avec succès pour le personnel ${nom.toUpperCase()} ${prenom}.`);
       } else {
-        storage.createProfile(
+        const creation = await storage.createProfileSecure(
           {
             nom: nom.trim().toUpperCase(),
             prenom: prenom.trim(),
@@ -134,18 +137,30 @@ export const GestionEnseignants: React.FC = () => {
             role,
             is_enseignant: isEnseignant,
             statut,
-            initial_password: password.trim() || 'Gogbo2026!',
+            initial_password: password.trim() || undefined,
           },
           currentUser
         );
         setSuccessMessage(`✓ Compte personnel créé et enregistré avec succès : ${nom.toUpperCase()} ${prenom}.`);
+        if (creation.initial_password) {
+          setCopie(false);
+          setProvisoire({
+            nom: `${nom.trim().toUpperCase()} ${prenom.trim()}`,
+            email: email.trim().toLowerCase(),
+            motDePasse: creation.initial_password,
+          });
+        }
       }
 
       refreshList();
       setIsModalOpen(false);
     } catch (err: unknown) {
       console.error("Erreur lors de l'enregistrement de l'enseignant:", err);
-      setErrorMessage("⚠ Impossible d'enregistrer les modifications. Veuillez réessayer.");
+      setErrorMessage(
+        err instanceof Error && err.message
+          ? `⚠ ${err.message}`
+          : "⚠ Impossible d'enregistrer les modifications. Veuillez réessayer."
+      );
     } finally {
       setIsSaving(false);
     }
@@ -494,12 +509,16 @@ export const GestionEnseignants: React.FC = () => {
               <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                 <PasswordField
                   id="modal-prof-password"
-                  label={editingProfile ? "Définir un nouveau mot de passe (optionnel)" : "Mot de passe initial du compte"}
+                  label={editingProfile ? "Définir un nouveau mot de passe (optionnel)" : "Mot de passe provisoire (facultatif)"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={editingProfile ? "Laisser vide pour ne pas changer" : "••••••••"}
-                  required={!editingProfile}
-                  helpText="Masqué par défaut. Utilisez l'icône 👁 pour vérifier les caractères avant enregistrement."
+                  placeholder={editingProfile ? "Laisser vide pour ne pas changer" : "Laisser vide pour en générer un"}
+                  required={false}
+                  helpText={
+                    editingProfile
+                      ? "Masqué par défaut. Utilisez l'icône 👁 pour vérifier les caractères avant enregistrement."
+                      : "Laissez vide : un mot de passe provisoire aléatoire sera généré et affiché une seule fois. Si vous en saisissez un : au moins 8 caractères."
+                  }
                 />
               </div>
 
@@ -607,6 +626,56 @@ export const GestionEnseignants: React.FC = () => {
                 ) : (
                   <span>Confirmer la {confirmToggleProfile.statut === 'ACTIF' ? 'désactivation' : 'réactivation'}</span>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Coordonnées provisoires : affichées une seule fois après la création du compte */}
+      {provisoire && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 z-50 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-5 sm:p-6">
+            <h3 className="font-bold text-slate-900 text-base">Compte créé : {provisoire.nom}</h3>
+            <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+              Communiquez ces coordonnées à la personne. Le mot de passe provisoire n’est affiché qu’une seule fois : elle
+              devra le changer dans « Mon compte ».
+            </p>
+            <div className="mt-3 space-y-2 p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+              <div>
+                <span className="text-xs text-slate-500 block">Identifiant</span>
+                <span className="font-mono font-bold text-slate-900 break-all">{provisoire.email}</span>
+              </div>
+              <div>
+                <span className="text-xs text-slate-500 block">Mot de passe provisoire</span>
+                <span className="font-mono font-bold text-slate-900 break-all">{provisoire.motDePasse}</span>
+              </div>
+            </div>
+            <div className="flex justify-end space-x-2 pt-4">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      `Identifiant : ${provisoire.email}\nMot de passe provisoire : ${provisoire.motDePasse}`
+                    );
+                    setCopie(true);
+                  } catch {
+                    setCopie(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-semibold"
+              >
+                {copie ? 'Copié ✓' : 'Copier'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setProvisoire(null);
+                  setCopie(false);
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+              >
+                J’ai noté les coordonnées
               </button>
             </div>
           </div>
