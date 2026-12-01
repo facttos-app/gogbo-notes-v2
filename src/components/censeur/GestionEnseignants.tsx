@@ -53,8 +53,13 @@ export const GestionEnseignants: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   // Coordonnées provisoires affichées une seule fois après la création d'un compte
-  const [provisoire, setProvisoire] = useState<{ nom: string; email: string; motDePasse: string } | null>(null);
+  const [provisoire, setProvisoire] = useState<{ nom: string; email: string; motDePasse: string; reinit?: boolean } | null>(null);
   const [copie, setCopie] = useState(false);
+  // Réinitialisation de l'accès d'un utilisateur bloqué (Censeur / Concepteur)
+  const [accesACibler, setAccesACibler] = useState<UserProfile | null>(null);
+  const [mdpReinit, setMdpReinit] = useState('');
+  const [reinitEnCours, setReinitEnCours] = useState(false);
+  const [erreurReinit, setErreurReinit] = useState<string | null>(null);
 
   const refreshList = () => {
     setProfiles(storage.getProfiles());
@@ -107,23 +112,46 @@ export const GestionEnseignants: React.FC = () => {
 
     try {
       if (editingProfile) {
-        // Enregistrement asynchrone réel avec sync Supabase & storage local
+        const nouvelEmail = email.trim().toLowerCase();
+        const emailActuel = (editingProfile.email || '').trim().toLowerCase();
+        const mdpTape = password.trim();
+        const emailChange = nouvelEmail !== emailActuel;
+        if (mdpTape && mdpTape.length < 8) {
+          setErrorMessage('Le nouveau mot de passe doit comporter au moins 8 caractères.');
+          return;
+        }
+
+        // 1. Informations administratives (l'identifiant et le mot de passe ne sont jamais enregistrés par cette étape)
         await storage.updateProfileAsync(
           editingProfile.id,
           {
             nom: nom.trim().toUpperCase(),
             prenom: prenom.trim(),
-            email: email.trim().toLowerCase(),
+            email: editingProfile.email,
             telephone: telephone.trim() || undefined,
             adresse: adresse.trim() || undefined,
             matiere: matiere.trim() || undefined,
             role,
             is_enseignant: isEnseignant,
             statut,
-            initial_password: password.trim() || undefined,
           },
           currentUser
         );
+
+        // 2. Identifiant et/ou mot de passe de connexion : appliqués immédiatement par la base centrale
+        if (emailChange || mdpTape) {
+          const acces = await storage.reinitialiserAccesSecure(editingProfile.id, currentUser, {
+            motDePasse: mdpTape || undefined,
+            nouvelIdentifiant: emailChange ? nouvelEmail : undefined,
+          });
+          setCopie(false);
+          setProvisoire({
+            nom: `${nom.trim().toUpperCase()} ${prenom.trim()}`,
+            email: acces.email,
+            motDePasse: acces.initial_password || mdpTape,
+            reinit: true,
+          });
+        }
         setSuccessMessage(`✓ Modifications enregistrées avec succès pour le personnel ${nom.toUpperCase()} ${prenom}.`);
       } else {
         const creation = await storage.createProfileSecure(
@@ -163,6 +191,35 @@ export const GestionEnseignants: React.FC = () => {
       );
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const confirmerReinitialisation = async () => {
+    if (!currentUser || !accesACibler || reinitEnCours) return;
+    const cible = accesACibler;
+    const mdpTape = mdpReinit.trim();
+    if (mdpTape && mdpTape.length < 8) {
+      setErreurReinit('Le mot de passe provisoire doit comporter au moins 8 caractères.');
+      return;
+    }
+    setReinitEnCours(true);
+    setErreurReinit(null);
+    try {
+      const res = await storage.reinitialiserAccesSecure(cible.id, currentUser, { motDePasse: mdpTape || undefined });
+      refreshList();
+      setAccesACibler(null);
+      setMdpReinit('');
+      setCopie(false);
+      setProvisoire({
+        nom: `${cible.nom.toUpperCase()} ${cible.prenom}`,
+        email: res.email,
+        motDePasse: res.initial_password || mdpTape,
+        reinit: true,
+      });
+    } catch (err: unknown) {
+      setErreurReinit(err instanceof Error ? err.message : 'Réinitialisation impossible.');
+    } finally {
+      setReinitEnCours(false);
     }
   };
 
@@ -398,6 +455,21 @@ export const GestionEnseignants: React.FC = () => {
                                 {p.statut === 'ACTIF' ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
                               </button>
                             )}
+
+                            {!isSelf && currentUser && storage.canRegisterPeople(currentUser) && (
+                              <button
+                                id={`btn-reinit-prof-${p.id}`}
+                                onClick={() => {
+                                  setAccesACibler(p);
+                                  setMdpReinit('');
+                                  setErreurReinit(null);
+                                }}
+                                className="p-1.5 rounded-lg transition-colors text-slate-400 hover:text-amber-600 hover:bg-amber-50"
+                                title="Réinitialiser l'accès (nouveau mot de passe provisoire)"
+                              >
+                                <Lock className="w-4 h-4" />
+                              </button>
+                            )}
                           </>
                         ) : (
                           <span className="text-[11px] text-slate-400 italic">Lecture seule</span>
@@ -631,11 +703,63 @@ export const GestionEnseignants: React.FC = () => {
           </div>
         </div>
       )}
+      {/* Réinitialisation de l'accès d'un utilisateur bloqué */}
+      {accesACibler && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 z-50 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-5 sm:p-6 space-y-3">
+            <div className="flex items-start space-x-2">
+              <Lock className="w-5 h-5 text-amber-600 shrink-0" />
+              <div className="text-xs text-slate-700 leading-relaxed">
+                <p className="font-bold text-sm text-slate-900">
+                  Réinitialiser l’accès de {accesACibler.nom.toUpperCase()} {accesACibler.prenom} ?
+                </p>
+                <p className="mt-1">
+                  Un nouveau mot de passe provisoire sera défini. L’ancien mot de passe ne fonctionnera plus. L’identifiant
+                  du compte est remis en accord avec la fiche. Vous communiquerez les nouvelles coordonnées à la personne,
+                  qui devra les changer dans « Mon compte ».
+                </p>
+              </div>
+            </div>
+            <PasswordField
+              id="reinit-mot-de-passe"
+              label="Mot de passe provisoire (facultatif)"
+              value={mdpReinit}
+              onChange={(e) => setMdpReinit(e.target.value)}
+              placeholder="Laisser vide pour en générer un"
+              helpText="Laissez vide : un mot de passe aléatoire sera généré et affiché une seule fois. Sinon : au moins 8 caractères."
+            />
+            {erreurReinit && (
+              <div className="p-3 bg-red-50 text-red-800 border border-red-300 rounded-lg text-xs">{erreurReinit}</div>
+            )}
+            <div className="flex justify-end space-x-2 pt-1">
+              <button
+                type="button"
+                disabled={reinitEnCours}
+                onClick={() => setAccesACibler(null)}
+                className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={reinitEnCours}
+                onClick={confirmerReinitialisation}
+                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold disabled:bg-slate-300 disabled:cursor-not-allowed"
+              >
+                {reinitEnCours ? 'Réinitialisation…' : 'Réinitialiser l’accès'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Coordonnées provisoires : affichées une seule fois après la création du compte */}
       {provisoire && (
         <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 z-50 animate-in fade-in duration-150">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-5 sm:p-6">
-            <h3 className="font-bold text-slate-900 text-base">Compte créé : {provisoire.nom}</h3>
+            <h3 className="font-bold text-slate-900 text-base">
+              {provisoire.reinit ? 'Accès réinitialisé' : 'Compte créé'} : {provisoire.nom}
+            </h3>
             <p className="text-xs text-slate-600 mt-2 leading-relaxed">
               Communiquez ces coordonnées à la personne. Le mot de passe provisoire n’est affiché qu’une seule fois : elle
               devra le changer dans « Mon compte ».
@@ -647,7 +771,9 @@ export const GestionEnseignants: React.FC = () => {
               </div>
               <div>
                 <span className="text-xs text-slate-500 block">Mot de passe provisoire</span>
-                <span className="font-mono font-bold text-slate-900 break-all">{provisoire.motDePasse}</span>
+                <span className="font-mono font-bold text-slate-900 break-all">
+                  {provisoire.motDePasse || 'inchangé (l’ancien mot de passe est conservé)'}
+                </span>
               </div>
             </div>
             <div className="flex justify-end space-x-2 pt-4">
@@ -656,7 +782,7 @@ export const GestionEnseignants: React.FC = () => {
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(
-                      `Identifiant : ${provisoire.email}\nMot de passe provisoire : ${provisoire.motDePasse}`
+                      `Identifiant : ${provisoire.email}\nMot de passe provisoire : ${provisoire.motDePasse || 'inchangé'}`
                     );
                     setCopie(true);
                   } catch {
