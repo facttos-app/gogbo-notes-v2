@@ -68,6 +68,16 @@ function identiteEleve(e: Eleve): CelluleXlsx[] {
   return [e.matricule, e.nom, e.prenom, e.sexe, formaterDate(e.date_naissance), e.lieu_naissance || ''];
 }
 
+// Espagnol et Allemand (matières à option LV2) concernent seulement les classes de 4ème et de 3ème.
+export function classeOffreLangues(classe: Classe): boolean {
+  const niveau = (classe.niveau || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  return niveau.startsWith('4') || niveau.startsWith('3');
+}
+
 // Nom de page : le nom complet s'il tient dans 31 caractères, sinon le code court (ex. SVT, PCT).
 function nomPage(m: Matiere): string {
   return m.nom.length <= 31 ? m.nom : m.code || m.nom.slice(0, 31);
@@ -101,13 +111,17 @@ export function construireExportNotes(p: ParametresExportNotes): ResultatExportN
   for (const classe of classes) {
     const affectationsClasse = p.affectations.filter((a) => a.classe_id === classe.id && a.statut === 'ACTIF');
     const idsMatieres = new Set(affectationsClasse.map((a) => a.matiere_id));
+    const offreLangues = classeOffreLangues(classe);
     // La conduite a sa propre page : elle n'est jamais traitée comme une matière à interrogations et devoirs.
     const matieresClasse = conduiteSeule
       ? []
       : p.matieres
           .filter(
             (m) =>
-              m.code !== 'CONDUITE' && idsMatieres.has(m.id) && (!p.matiereId || m.id === p.matiereId)
+              m.code !== 'CONDUITE' &&
+              // Les langues à option apparaissent en 4ème et 3ème même sans enseignant affecté
+              (idsMatieres.has(m.id) || (offreLangues && m.is_langue_option)) &&
+              (!p.matiereId || m.id === p.matiereId)
           )
           .sort((a, b) => compareFr(a.nom, b.nom));
     const eleves = [...(p.elevesParClasse[classe.id] || [])].sort(
