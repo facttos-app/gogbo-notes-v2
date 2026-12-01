@@ -382,7 +382,7 @@ export const GestionAffectations: React.FC = () => {
   }, [affectations]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 notranslate">
       {/* En-tête Principal « ATTRIBUTION DE CLASSE » */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs">
         <div>
@@ -941,10 +941,11 @@ export const GestionAffectations: React.FC = () => {
                       type="checkbox"
                       checked={formIncludeTwinCommLect}
                       onChange={(e) => setFormIncludeTwinCommLect(e.target.checked)}
+                      disabled
                       className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4"
                     />
                     <span>
-                      Attribuer simultanément les deux matières jumelles (Lecture et Communication écrite) à cet enseignant
+                      Les deux matières jumelles (Lecture et Communication écrite) sont attribuées automatiquement à cet enseignant
                     </span>
                   </label>
                 </div>

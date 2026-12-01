@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useAnnee } from '../../context/AnneeContext';
 import { storage } from '../../lib/storage';
-import { construireExportNotes, ID_CONDUITE_SEULE } from '../../lib/exportNotes';
+import { construireExportNotes, classeOffreLangues, ID_CONDUITE_SEULE } from '../../lib/exportNotes';
 import { genererXlsx, telechargerXlsx, telechargerZip } from '../../lib/exportXlsx';
 import { Download, FileSpreadsheet, AlertTriangle } from 'lucide-react';
 import type { Eleve } from '../../types';
@@ -49,10 +49,13 @@ export const ExportNotesSemestre: React.FC = () => {
         .filter((a) => a.statut === 'ACTIF' && (!classeId || a.classe_id === classeId))
         .map((a) => a.matiere_id)
     );
+    // Espagnol et Allemand sont proposés pour les classes de 4ème et 3ème, même sans enseignant affecté
+    const classesVisees = classeId ? classes.filter((c) => c.id === classeId) : classes;
+    const avecLangues = classesVisees.some((c) => classeOffreLangues(c));
     return matieres
-      .filter((m) => ids.has(m.id) && m.code !== 'CONDUITE')
+      .filter((m) => m.code !== 'CONDUITE' && (ids.has(m.id) || (avecLangues && m.is_langue_option)))
       .sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
-  }, [affectations, matieres, classeId]);
+  }, [affectations, matieres, classeId, classes]);
 
   const resultat = useMemo(() => {
     if (!periode) return null;
