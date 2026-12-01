@@ -1072,6 +1072,76 @@ class StorageEngine {
     return { profile, initial_password: reponse.mot_de_passe_initial };
   }
 
+  /**
+   * Réinitialisation de l'accès d'un utilisateur bloqué (Censeur ou Concepteur).
+   * La fonction sécurisée du serveur (smart-endpoint, action « reinitialiser_acces ») définit un nouveau mot de passe
+   * provisoire, renvoyé une seule fois, et peut aussi corriger l'identifiant. Le mot de passe n'est jamais conservé ici.
+   */
+  public async reinitialiserAccesSecure(
+    cibleId: string,
+    operator: UserProfile,
+    options?: { motDePasse?: string; nouvelIdentifiant?: string }
+  ): Promise<{ email: string; initial_password?: string }> {
+    if (!this.canRegisterPeople(operator)) {
+      throw new Error('Action non autorisée : seul le Censeur ou le Concepteur peut réinitialiser un accès.');
+    }
+    if (!checkIsSupabaseConfigured()) {
+      throw new Error("Réinitialisation impossible : la base centrale n'est pas connectée.");
+    }
+    const client = getSupabaseClient();
+    if (!client) throw new Error('Réinitialisation impossible : la base centrale est indisponible.');
+
+    const { data: rep, error } = await client.functions.invoke('smart-endpoint', {
+      body: {
+        action: 'reinitialiser_acces',
+        cible_id: cibleId,
+        nouveau_mot_de_passe: options?.motDePasse || undefined,
+        nouvel_identifiant: options?.nouvelIdentifiant || undefined,
+      },
+    });
+    if (error) {
+      let message = 'Réinitialisation impossible. Vérifiez votre connexion internet puis réessayez.';
+      try {
+        const contexte = (error as { context?: Response }).context;
+        if (contexte && typeof contexte.json === 'function') {
+          const corps = (await contexte.json()) as { error?: string } | null;
+          if (corps && corps.error) message = String(corps.error);
+        }
+      } catch {
+        // on garde le message par défaut
+      }
+      throw new Error(message);
+    }
+    const reponse = rep as {
+      success?: boolean;
+      email?: string;
+      error?: string;
+      mot_de_passe_provisoire?: string;
+    } | null;
+    if (!reponse || reponse.success !== true || !reponse.email) {
+      throw new Error((reponse && reponse.error) || 'Réinitialisation impossible.');
+    }
+
+    // Le profil local porte l'identifiant réel du compte de connexion (cache local, sans réécriture vers la base)
+    const cible = this.getProfiles().find((p) => p.id === cibleId);
+    if (cible && cible.email !== reponse.email) {
+      const profiles = this.getProfiles().map((p) => (p.id === cibleId ? { ...p, email: reponse.email as string } : p));
+      this.rawSet(STORAGE_KEYS.PROFILES, JSON.stringify(profiles));
+    }
+
+    this.addAuditLog({
+      user_id: operator.id,
+      user_nom: `${operator.nom} ${operator.prenom}`,
+      user_role: operator.role,
+      action: 'REINITIALISATION_ACCES',
+      table_cible: 'profiles',
+      record_id: cibleId,
+      details: `Réinitialisation de l'accès de ${cible ? `${cible.nom} ${cible.prenom}` : cibleId}`,
+    });
+    await this.attendreSynchronisation();
+    return { email: reponse.email, initial_password: reponse.mot_de_passe_provisoire };
+  }
+
   public updateProfile(
     id: string,
     updates: Partial<UserProfile> & { initial_password?: string },
